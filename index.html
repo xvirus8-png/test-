@@ -1,4 +1,4 @@
-<!-- index v2.48 -->
+<!-- index v2.49 -->
 <!DOCTYPE html>
 <html lang="ar" dir="rtl">
 <head>
@@ -710,7 +710,7 @@
 <header>
   <button id="menuBtn" class="hbtn" onclick="openDrawer()" title="القائمة"><i class="bi bi-list"></i></button>
   <h1><i class="bi bi-clipboard2-check"></i> فيروز<span id="cloudDot" class="cloud-dot" title="حالة السحابة"><i class="bi bi-cloud-fill"></i></span></h1>
-  <span class="version">v2.48</span>
+  <span class="version">v2.49</span>
   <div class="totals">
     <span>القطع: <b id="totalPieces">0</b></span>
     <span>المبلغ: <b id="totalAmount">0</b></span>
@@ -755,7 +755,7 @@
 </aside>
 
 <script>
-const APP_VERSION = "2.48";
+const APP_VERSION = "2.49";
 window.onerror = function(msg, src, line){
   try{ alert("⚠️ خطأ بالتطبيق:\n" + msg + "\nالسطر: " + line); }catch(e){}
 };
@@ -1034,10 +1034,40 @@ function findFilterById(brand, filterId){
 
 // NAFED (out of stock) — NAFED[brand][code][item] = true | NAFED[brand][code] = true (no variants)
 const LS_NAFED_KEY = "orderapp_nafed_v1";
+const LS_NAFED_TS_KEY = "orderapp_nafed_at_v1";
 const NAFED_PIN = "2004";
 let NAFED = loadNafed();
+let nafedAt = parseInt(localStorage.getItem(LS_NAFED_TS_KEY)||"0",10)||0;
+let nafedTimer = null;
 function loadNafed(){try{var r=localStorage.getItem(LS_NAFED_KEY);if(r){var p=JSON.parse(r);if(p&&typeof p==="object")return p;}}catch(e){}return {};}
-function saveNafed(){try{localStorage.setItem(LS_NAFED_KEY,JSON.stringify(NAFED));}catch(e){}scheduleCloudPush();}
+function saveNafed(){
+  try{
+    localStorage.setItem(LS_NAFED_KEY,JSON.stringify(NAFED));
+    nafedAt = Date.now();
+    localStorage.setItem(LS_NAFED_TS_KEY,String(nafedAt));
+  }catch(e){}
+  //مسار مستقل وسريع للنافذ — ما يتأخّر ولا يُسقط بسبب مزامنة المنتجات
+  if(!cloudCfg) return;
+  if(nafedTimer) clearTimeout(nafedTimer);
+  nafedTimer = setTimeout(pushNafed,600);
+}
+async function pushNafed(){
+  nafedTimer = null;
+  if(!cloudCfg) return;
+  const at = nafedAt;
+  const snapshot = JSON.parse(JSON.stringify(NAFED));
+  try{
+    await Promise.all([
+      httpJson("PUT","nafed",snapshot),
+      httpJson("PUT","nafedAt",at)
+    ]);
+    cloudStatus = "on"; cloudUi();
+  }catch(e){
+    cloudStatus = "error"; cloudUi();
+    console.warn("رفع النافذ فشل:", e);
+    if(at === nafedAt && !nafedTimer && cloudCfg) nafedTimer = setTimeout(pushNafed,5000);
+  }
+}
 function isNafed(brand,code,item){
   var b=NAFED[brand];
   if(!b) return false;
@@ -1205,6 +1235,7 @@ function cloudUi(){
 
 async function cloudPull(){
   if(!cloudCfg) return;
+  const nafedAtBeforePull = nafedAt;
   cloudStatus = "connecting"; cloudUi();
   try{
     cloudSupress = true;
@@ -1220,10 +1251,20 @@ async function cloudPull(){
       Object.keys(FILTERS).forEach(b=>ensureFilters(b));
       saveFilters();
     }
-    const n = await httpJson("GET","nafed");
-    if(n && typeof n==="object"){
-      NAFED = n;
-      try{localStorage.setItem(LS_NAFED_KEY,JSON.stringify(NAFED));}catch(e){}
+    const [n, nAtRaw] = await Promise.all([
+      httpJson("GET","nafed"),
+      httpJson("GET","nafedAt")
+    ]);
+    const nAt = parseInt(nAtRaw||0,10)||0;
+    const editedDuringPull = (nafedAt !== nafedAtBeforePull);
+    //السحابة تطغي بس إذا كانت أحدث — الإزالة اللي صارت أثناء السحب ما تضيع
+    if(!editedDuringPull && nAt >= nafedAt && ((n && typeof n==="object") || nAt>0)){
+      NAFED = (n && typeof n==="object") ? n : {};
+      nafedAt = nAt;
+      try{
+        localStorage.setItem(LS_NAFED_KEY,JSON.stringify(NAFED));
+        localStorage.setItem(LS_NAFED_TS_KEY,String(nafedAt));
+      }catch(e){}
     }
     buildTabs();
     buildPanels();
@@ -1232,6 +1273,7 @@ async function cloudPull(){
     cloudStatus = "on"; cloudUi();
     hideSplash();
     scheduleCloudPush();
+    if(editedDuringPull || nafedAt > nAt) pushNafed();
   }catch(e){
     cloudSupress = false;
     cloudStatus = "error"; cloudUi();
@@ -1270,9 +1312,9 @@ async function cloudPushAll(){
   await Promise.all([
     httpJson("PUT","products",DATA),
     httpJson("PUT","filters",FILTERS),
-    httpJson("PUT","nafed",NAFED),
     httpJson("PUT","customer",null),
     httpJson("PUT","updatedAt",Date.now())
+    //nafed/nafedAt لهما مسار مستقل في saveNafed حتى ما يطغى snapshot قديم
   ]);
 }
 
@@ -1352,6 +1394,7 @@ function openCloudSettings(){
           httpJson("PUT","products",DATA),
           httpJson("PUT","filters",FILTERS),
           httpJson("PUT","nafed",NAFED),
+          httpJson("PUT","nafedAt",nafedAt),
           httpJson("PUT","updatedAt",Date.now())
         ]);
         await cloudPull();
