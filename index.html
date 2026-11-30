@@ -1,4 +1,4 @@
-<!-- index v2.50 -->
+<!-- index v2.51 -->
 <!DOCTYPE html>
 <html lang="ar" dir="rtl">
 <head>
@@ -710,7 +710,7 @@
 <header>
   <button id="menuBtn" class="hbtn" onclick="openDrawer()" title="القائمة"><i class="bi bi-list"></i></button>
   <h1><i class="bi bi-clipboard2-check"></i> فيروز<span id="cloudDot" class="cloud-dot" title="حالة السحابة"><i class="bi bi-cloud-fill"></i></span></h1>
-  <span class="version">v2.50</span>
+  <span class="version">v2.51</span>
   <div class="totals">
     <span>القطع: <b id="totalPieces">0</b></span>
     <span>المبلغ: <b id="totalAmount">0</b></span>
@@ -755,7 +755,7 @@
 </aside>
 
 <script>
-const APP_VERSION = "2.50";
+const APP_VERSION = "2.51";
 window.onerror = function(msg, src, line){
   try{ alert("⚠️ خطأ بالتطبيق:\n" + msg + "\nالسطر: " + line); }catch(e){}
 };
@@ -1061,8 +1061,10 @@ async function pushNafed(){
       httpJson("PUT","nafed",snapshot),
       httpJson("PUT","nafedAt",at)
     ]);
+    cloudLastError = "";
     if(cloudStatus !== "error"){ cloudStatus = "on"; cloudUi(); }
   }catch(e){
+    cloudLastError = e && e.message ? e.message : String(e);
     cloudStatus = "error"; cloudUi();
     console.warn("رفع النافذ فشل:", e);
     if(at === nafedAt && !nafedTimer && cloudCfg) nafedTimer = setTimeout(pushNafed,5000);
@@ -1177,6 +1179,7 @@ let cloudToken = null;
 let cloudTokenReq = null;
 let cloudPushing = false;
 let cloudRetry = 0;
+let cloudLastError = "";
 try{ cloudCfg = JSON.parse(localStorage.getItem(LS_CLOUD_KEY)||"null"); }catch(e){ cloudCfg = null; }
 
 function cloudBase(){
@@ -1189,41 +1192,27 @@ async function ensureToken(force){
   if(cloudToken && !force && Date.now() < cloudToken.expiry) return cloudToken.id;
   if(cloudTokenReq) return cloudTokenReq;
   cloudTokenReq = (async ()=>{
-    const ctrl = new AbortController();
-    const t = setTimeout(()=>ctrl.abort(),15000);
-    try{
-      const res = await fetch(`https://identitytoolkit.googleapis.com/v1/accounts:signUp?key=${FIREBASE_API_KEY}`, {
-        method: "POST",
-        headers: {"Content-Type":"application/json"},
-        body: JSON.stringify({returnSecureToken:true}),
-        signal: ctrl.signal
-      });
-      if(!res.ok) throw new Error("auth failed " + res.status);
-      const j = await res.json();
-      if(!j.idToken) throw new Error("auth: no idToken — فعّل Anonymous sign-in");
-      cloudToken = { id: j.idToken, expiry: Date.now() + ((parseInt(j.expiresIn||"3600",10) - 120) * 1000) };
-      return cloudToken.id;
-    }finally{ clearTimeout(t); }
+    const res = await fetch(`https://identitytoolkit.googleapis.com/v1/accounts:signUp?key=${FIREBASE_API_KEY}`, {
+      method: "POST",
+      headers: {"Content-Type":"application/json"},
+      body: JSON.stringify({returnSecureToken:true})
+    });
+    if(!res.ok) throw new Error("auth failed " + res.status);
+    const j = await res.json();
+    if(!j.idToken) throw new Error("auth: no idToken — فعّل Anonymous sign-in");
+    cloudToken = { id: j.idToken, expiry: Date.now() + ((parseInt(j.expiresIn||"3600",10) - 120) * 1000) };
+    return cloudToken.id;
   })();
   try{ return await cloudTokenReq; }finally{ cloudTokenReq = null; }
 }
 
 async function httpJson(method, path, body, retried){
   const tok = await ensureToken();
-  const ctrl = new AbortController();
-  const timer = setTimeout(()=>ctrl.abort(),20000);
-  let res;
-  try{
-    res = await fetch(`${cloudBase()}/${path}.json?auth=${encodeURIComponent(tok)}`, {
-      method,
-      headers: body!==undefined ? {"Content-Type":"application/json"} : undefined,
-      body: body!==undefined ? JSON.stringify(body) : undefined,
-      signal: ctrl.signal
-    });
-  }catch(e){
-    if(e && e.name === "AbortError") throw new Error("انتهت مهلة الشبكة (" + method + " " + path + ")");
-    throw e;
-  }finally{ clearTimeout(timer); }
+  const res = await fetch(`${cloudBase()}/${path}.json?auth=${encodeURIComponent(tok)}`, {
+    method,
+    headers: body!==undefined ? {"Content-Type":"application/json"} : undefined,
+    body: body!==undefined ? JSON.stringify(body) : undefined
+  });
   if(res.status === 401 && !retried){
     cloudToken = null;
     return httpJson(method, path, body, true);
@@ -1251,7 +1240,7 @@ function cloudUi(){
   if(st){
     st.textContent = cloudStatus==="on" ? "✓ متصل — المزامنة تعمل تلقائياً"
       : cloudStatus==="connecting" ? "جاري الاتصال…"
-      : cloudStatus==="error" ? "✗ فشل الاتصال — تأكد من الرابط أو أعد الضغط على حفظ والاتصال"
+      : cloudStatus==="error" ? "✗ فشل الاتصال: " + (cloudLastError ? cloudLastError.slice(0,140) : "تأكد من الرابط أو أعد الضغط على حفظ والاتصال")
       : "غير متصل — البيانات محفوظة على هذا الجهاز فقط";
     st.className = "cloud-status" + (cloudStatus==="on" ? " on" : (cloudStatus==="error" ? " error" : ""));
   }
@@ -1294,12 +1283,14 @@ async function cloudPull(){
     buildPanels();
     updateTotals();
     cloudSupress = false;
+    cloudLastError = "";
     cloudStatus = "on"; cloudUi();
     hideSplash();
     scheduleCloudPush();
     if(editedDuringPull || nafedAt > nAt) pushNafed();
   }catch(e){
     cloudSupress = false;
+    cloudLastError = e && e.message ? e.message : String(e);
     cloudStatus = "error"; cloudUi();
     hideSplash();
     console.warn("سحب من السحابة فشل:", e);
@@ -1356,9 +1347,10 @@ async function runCloudPush(){
   cloudPushing = true; cloudDirty = false;
   try{
     await cloudPushAll();
-    cloudRetry = 0; cloudStatus = "on"; cloudUi();
+    cloudRetry = 0; cloudLastError = ""; cloudStatus = "on"; cloudUi();
   }catch(e){
     cloudDirty = true;                 // الدفعة ما تضيع عند الفشل
+    cloudLastError = e && e.message ? e.message : String(e);
     cloudStatus = "error"; cloudUi();
     console.warn("رفع للسحابة فشل:", e);
     if(cloudCfg && navigator.onLine){
@@ -1458,6 +1450,7 @@ function openCloudSettings(){
         await pushLocal();
         await cloudPull();
       }catch(e){
+        cloudLastError = e && e.message ? e.message : String(e);
         cloudStatus = "error"; cloudUi();
         console.warn("مزامنة السحابة فشلت:", e);
       }
@@ -1664,6 +1657,7 @@ function initCloud(){
           await pushNafed();
           await cloudPull();
         }catch(e){
+          cloudLastError = e && e.message ? e.message : String(e);
           cloudStatus = "error"; cloudUi(); hideSplash();
           console.warn("رفع بعد الاستعادة فشل:", e);
         }
