@@ -1,4 +1,4 @@
-<!-- index v2.51 -->
+<!-- index v2.52 -->
 <!DOCTYPE html>
 <html lang="ar" dir="rtl">
 <head>
@@ -248,6 +248,18 @@
     background:var(--primary);color:#fff;border:none;border-radius:10px;
     padding:11px 14px;min-height:44px;font-weight:800;font-size:14px;cursor:pointer;
   }
+  .change-toast-wrap{
+    position:fixed;top:12px;left:12px;right:12px;z-index:300;
+    display:flex;flex-direction:column;gap:8px;pointer-events:none;
+  }
+  .change-toast{
+    pointer-events:auto;background:#1f2937;color:#fff;border-radius:12px;
+    padding:10px 14px;box-shadow:0 8px 24px rgba(0,0,0,.3);
+    font-size:13px;line-height:1.55;direction:rtl;animation:toastIn .18s ease-out;
+    border-inline-start:4px solid #22c55e;
+  }
+  .change-toast b{color:#86efac;}
+  @keyframes toastIn{from{opacity:0;transform:translateY(-8px);}to{opacity:1;transform:translateY(0);}}
   .cloud-modal{
     position:fixed;inset:0;background:rgba(15,17,23,.6);z-index:210;
     display:flex;align-items:flex-end;justify-content:center;padding:0;
@@ -710,7 +722,7 @@
 <header>
   <button id="menuBtn" class="hbtn" onclick="openDrawer()" title="القائمة"><i class="bi bi-list"></i></button>
   <h1><i class="bi bi-clipboard2-check"></i> فيروز<span id="cloudDot" class="cloud-dot" title="حالة السحابة"><i class="bi bi-cloud-fill"></i></span></h1>
-  <span class="version">v2.51</span>
+  <span class="version">v2.52</span>
   <div class="totals">
     <span>القطع: <b id="totalPieces">0</b></span>
     <span>المبلغ: <b id="totalAmount">0</b></span>
@@ -755,7 +767,7 @@
 </aside>
 
 <script>
-const APP_VERSION = "2.51";
+const APP_VERSION = "2.52";
 window.onerror = function(msg, src, line){
   try{ alert("⚠️ خطأ بالتطبيق:\n" + msg + "\nالسطر: " + line); }catch(e){}
 };
@@ -991,6 +1003,7 @@ let ORDERS = loadOrders();
 // FILTERS[brand] = [{id, name, codes:[...], sub:[{id, name, codes:[...]}]}]
 const LS_FILTERS_KEY = "orderapp_filters_v1";
 let FILTERS = loadFilters();
+let filtersSnapshot = JSON.stringify(FILTERS);
 let ACTIVE_FILTER = {}; // brand -> filterId currently shown in the normal (non-edit) view
 let ACTIVE_SUB = {};   // brand -> subFilterId (active sub-filter, if any)
 
@@ -1007,6 +1020,11 @@ function loadFilters(){
 function saveFilters(){
   try{ localStorage.setItem(LS_FILTERS_KEY, JSON.stringify(FILTERS)); }
   catch(e){ console.warn("تعذر حفظ الفلاتر محلياً", e); }
+  const now = JSON.stringify(FILTERS);
+  if(now !== filtersSnapshot){
+    if(!cloudSupress) logChange("filter", "تغيير فلاتر — " + filterDiffText(filtersSnapshot, now));
+    filtersSnapshot = now;
+  }
   scheduleCloudPush();
 }
 function ensureFilters(brand){
@@ -1092,6 +1110,7 @@ function setNafed(brand,code,item,on){
   }
   if(Object.keys(NAFED[brand]).length===0) delete NAFED[brand];
   saveNafed();
+  logChange("nafed", (on ? "نفذ الكميه — " : "رجّع الكميه — ") + brand + " / " + code + (item && item!=="-" ? " / درجة " + item : ""));
 }
 
 function mergeSavedData(saved){
@@ -1222,6 +1241,122 @@ async function httpJson(method, path, body, retried){
   return t ? JSON.parse(t) : null;
 }
 
+/* === CHANGE NOTIFICATIONS — سجل تغييرات صغير يوصل لباقي الأجهزة ===
+   كل تغيير يُحفظ محلياً+fوراً كحدث مستقل بالسحابة (events/{id})، فما فيه سباق بين رفعين.
+   الجهاز اللي عدّل يعلم أنه شاف حدثه، وباقي الأجهزة تعرضه أول مرة تسحب بعده. */
+const LS_CHANGE_LOG_KEY = "orderapp_change_log_v1";
+const LS_CHANGE_SEEN_KEY = "orderapp_change_seen_v1";
+const CHANGE_EVENT_LIMIT = 80;
+let changeDeviceId = null;
+try{ changeDeviceId = localStorage.getItem("orderapp_change_device_v1"); }catch(e){}
+if(!changeDeviceId){
+  changeDeviceId = "d" + Date.now().toString(36) + Math.random().toString(36).slice(2,6);
+  try{ localStorage.setItem("orderapp_change_device_v1", changeDeviceId); }catch(e){}
+}
+function loadChangeEvents(){
+  try{ const r = JSON.parse(localStorage.getItem(LS_CHANGE_LOG_KEY)||"[]"); return Array.isArray(r) ? r.slice(-CHANGE_EVENT_LIMIT) : []; }
+  catch(e){ return []; }
+}
+function loadChangeSeen(){
+  try{ const s = JSON.parse(localStorage.getItem(LS_CHANGE_SEEN_KEY)||"{}"); return (s && typeof s==="object") ? s : {}; }
+  catch(e){ return {}; }
+}
+let changeEvents = loadChangeEvents();
+let changeSeen = loadChangeSeen();
+function saveChangeEvents(){
+  try{ localStorage.setItem(LS_CHANGE_LOG_KEY, JSON.stringify(changeEvents.slice(-CHANGE_EVENT_LIMIT))); }catch(e){}
+}
+function saveChangeSeen(){
+  try{ localStorage.setItem(LS_CHANGE_SEEN_KEY, JSON.stringify(changeSeen)); }catch(e){}
+}
+function logChange(type, detail){
+  if(cloudSupress) return; // تغييرات جت من السحابة ما نعيد إرسالها
+  const text = String(detail||"").replace(/\s+/g," ").trim().slice(0,240);
+  if(!text) return;
+  const now = Date.now();
+  const ev = {
+    id: changeDeviceId + "-" + now.toString(36) + "-" + Math.random().toString(36).slice(2,6),
+    ts: now, type: type||"change", text: text
+  };
+  changeEvents.push(ev);
+  if(changeEvents.length > CHANGE_EVENT_LIMIT) changeEvents.splice(0, changeEvents.length-CHANGE_EVENT_LIMIT);
+  saveChangeEvents();
+  changeSeen[ev.id] = 1; // الجهاز اللي عدّل شاف إشعاره مباشرة
+  saveChangeSeen();
+  showChangeToast(ev);
+  pushChangeEvent(ev);
+}
+async function pushChangeEvent(ev){
+  if(!cloudCfg || !ev || !ev.id) return;
+  try{ await httpJson("PUT","events/"+encodeURIComponent(ev.id), ev); }
+  catch(e){ console.warn("إرسال إشعار التغيير فشل:", e); }
+}
+async function pushPendingChangeEvents(remoteEvents){
+  if(!cloudCfg || !changeEvents.length) return;
+  let remote = remoteEvents;
+  if(remote === undefined){
+    try{ remote = await httpJson("GET","events"); }catch(e){ return; }
+  }
+  if(Array.isArray(remote)){
+    const obj = {};
+    remote.forEach(e=>{ if(e && e.id) obj[e.id] = e; });
+    remote = obj;
+  }
+  if(!remote || typeof remote!=="object") remote = {};
+  for(const ev of changeEvents){ if(ev && ev.id && !remote[ev.id]) await pushChangeEvent(ev); }
+}
+function showChangeToast(ev){
+  let wrap = document.getElementById("changeToastWrap");
+  if(!wrap){
+    wrap = document.createElement("div");
+    wrap.id = "changeToastWrap";
+    wrap.className = "change-toast-wrap";
+    document.body.appendChild(wrap);
+  }
+  const icons = {price:"💰", nafed:"🚫", product_add:"➕", product_del:"🗑️", grade_add:"➕", grade_del:"🗑️", barcode:"🏷️", rename:"✏️", order:"🔀", filter:"⚙️", image:"🖼️"};
+  const titles = {price:"تغيير سعر", nafed:"تغيير النافذ", product_add:"إضافة منتج", product_del:"حذف منتج", grade_add:"إضافة درجة", grade_del:"حذف درجة", barcode:"تغيير باركود", rename:"تغيير اسم", order:"تغيير ترتيب", filter:"تغيير فلاتر", image:"تغيير صورة"};
+  const el = document.createElement("div");
+  el.className = "change-toast";
+  el.innerHTML = "<b>" + (icons[ev.type]||"🔔") + " " + (titles[ev.type]||"تحديث") + "</b><br>" + escHtml(ev.text||"");
+  el.addEventListener("click", ()=>el.remove());
+  wrap.appendChild(el);
+  while(wrap.children.length > 4) wrap.removeChild(wrap.firstChild);
+  setTimeout(()=>el.remove(), 6500);
+}
+function consumeChangeEvents(raw){
+  let obj = raw;
+  if(Array.isArray(obj)){
+    const o = {};
+    obj.forEach(e=>{ if(e && e.id) o[e.id] = e; });
+    obj = o;
+  }
+  if(!obj || typeof obj!=="object") return;
+  const arr = Object.keys(obj).map(k=>obj[k]).filter(e=>e && e.id).sort((a,b)=>(a.ts||0)-(b.ts||0));
+  arr.filter(e=>!changeSeen[e.id]).forEach(showChangeToast);
+  arr.forEach(e=>{ changeSeen[e.id] = 1; });
+  const keys = Object.keys(changeSeen);
+  if(keys.length > 200) keys.slice(0, keys.length-200).forEach(k=>{ delete changeSeen[k]; });
+  saveChangeSeen();
+  if(arr.length > 80){
+    arr.slice(0, arr.length-60).forEach(e=>{
+      httpJson("DELETE","events/"+encodeURIComponent(e.id)).catch(()=>{});
+    });
+  }
+}
+function filterDiffText(oldJson, newJson){
+  let o = {}, n = {};
+  try{ o = JSON.parse(oldJson||"{}")||{}; }catch(e){}
+  try{ n = JSON.parse(newJson||"{}")||{}; }catch(e){}
+  const parts = [];
+  Object.keys(Object.assign({}, o, n)).forEach(b=>{
+    if(JSON.stringify(o[b]||[]) === JSON.stringify(n[b]||[])) return;
+    if(!o[b]) parts.push("إضافة ماركة: " + b);
+    else if(!n[b]) parts.push("حذف ماركة: " + b);
+    else parts.push("تعديل ماركة: " + b);
+  });
+  return parts.join(" · ") || "تغيير الفلاتر";
+}
+
 function cloudUi(){
   const btn = document.getElementById("cloudBtn");
   const st = document.getElementById("cloudStatusText");
@@ -1285,6 +1420,11 @@ async function cloudPull(){
     cloudSupress = false;
     cloudLastError = "";
     cloudStatus = "on"; cloudUi();
+    try{
+      const evRaw = await httpJson("GET","events");
+      consumeChangeEvents(evRaw);
+      await pushPendingChangeEvents(evRaw);
+    }catch(e){ console.warn("قراءة سجل التغييرات فشلت:", e); }
     hideSplash();
     scheduleCloudPush();
     if(editedDuringPull || nafedAt > nAt) pushNafed();
@@ -1347,6 +1487,7 @@ async function runCloudPush(){
   cloudPushing = true; cloudDirty = false;
   try{
     await cloudPushAll();
+    await pushPendingChangeEvents();
     cloudRetry = 0; cloudLastError = ""; cloudStatus = "on"; cloudUi();
   }catch(e){
     cloudDirty = true;                 // الدفعة ما تضيع عند الفشل
@@ -1831,13 +1972,17 @@ function moveBlockToIndex(brand, fromIdx, toIdx){
   const [item] = arr.splice(fromIdx, 1);
   arr.splice(toIdx, 0, item);
   saveData();
+  logChange("order", "تغيير ترتيب — " + brand + " / " + (item && item.code ? item.code : "منتج") + " إلى المرتبة " + (toIdx+1));
   buildPanels();
 }
 function swapBlocks(brand, idxA, idxB){
   const arr = DATA[brand];
   if(!Array.isArray(arr) || idxB<0 || idxB>=arr.length) return;
+  const ca = arr[idxA] && arr[idxA].code;
+  const cb = arr[idxB] && arr[idxB].code;
   [arr[idxA], arr[idxB]] = [arr[idxB], arr[idxA]];
   saveData();
+  logChange("order", "تغيير ترتيب — " + brand + " / " + (ca||"منتج") + " ↔ " + (cb||"منتج"));
   buildPanels();
 }
 
@@ -3281,7 +3426,10 @@ function buildEditTable(panel, brand){
 
     const imageBtn = tr.querySelector(".product-img-btn");
     imageBtn.addEventListener("click", ()=>{
-      chooseProductImage(brand, block, ()=>buildPanels());
+      chooseProductImage(brand, block, ()=>{
+        logChange("image", "تغيير صورة — " + brand + " / " + block.code);
+        buildPanels();
+      });
     });
     const imagePreview = tr.querySelector(".edit-image-preview");
     if(imagePreview){
@@ -3299,7 +3447,12 @@ function buildEditTable(panel, brand){
 
     const parseNum = (val)=> parseFloat(String(val).replace(/,/g,"")) || 0;
 
-    const applyRow = ()=>{
+    //لقطة قبل التعديل حتى الرسالة تقول القديم ← الجديد (مرة واحدة عند خروجك من الخانة)
+    let before = null;
+    const snap = ()=>{ before = {code:block.code, big:block.big, small:block.small}; };
+    [codeInput, smallInput, bigInput].forEach(el=>el.addEventListener("focus", snap));
+    const applyRow = (log)=>{
+      const prev = before || {code:block.code, big:block.big, small:block.small};
       block.code = codeInput.value.trim() || block.code;
       const s = parseNum(smallInput.value);
       const b = parseNum(bigInput.value);
@@ -3307,14 +3460,23 @@ function buildEditTable(panel, brand){
       block.big = b;
       block.small = s;
       saveData();
+      if(log){
+        if(prev.code !== block.code) logChange("rename", "تغيير اسم — " + brand + " / " + prev.code + " ← " + block.code);
+        if(prev.big !== b || prev.small !== s){
+          logChange("price", "تغيير سعر — " + brand + " / " + block.code + " — من " + fmt(prev.big||0) + "/" + fmt(prev.small||0) + " إلى " + fmt(b) + "/" + fmt(s) + (block.items && block.items.length ? " — الدرجات: " + block.items.join("، ") : ""));
+        }
+        before = null;
+      }
     };
     const formatOnBlur = (input)=>{
       const n = parseNum(input.value);
       input.value = n ? fmt(n) : "";
     };
-    codeInput.addEventListener("change", applyRow);
-    smallInput.addEventListener("input", applyRow);
-    bigInput.addEventListener("input", applyRow);
+    codeInput.addEventListener("change", ()=>applyRow(true));
+    smallInput.addEventListener("input", ()=>applyRow(false));
+    bigInput.addEventListener("input", ()=>applyRow(false));
+    smallInput.addEventListener("change", ()=>applyRow(true));
+    bigInput.addEventListener("change", ()=>applyRow(true));
     smallInput.addEventListener("blur", ()=>formatOnBlur(smallInput));
     bigInput.addEventListener("blur", ()=>formatOnBlur(bigInput));
 
@@ -3324,14 +3486,17 @@ function buildEditTable(panel, brand){
       DATA[brand].splice(idx,1);
       saveData();
       saveQty();
+      logChange("product_del", "حذف منتج — " + brand + " / " + block.code);
       buildPanels();
     });
     tbody.appendChild(tr);
   });
 
   panel.querySelector(".add-row-btn").addEventListener("click", ()=>{
-    DATA[brand].push({code:"منتج جديد", price:"0/0", items:["-"], itemImages:{}});
+    const fresh = {code:"منتج جديد", price:"0/0", items:["-"], itemImages:{}};
+    DATA[brand].push(fresh);
     saveData();
+    logChange("product_add", "إضافة منتج — " + brand + " / " + fresh.code + " — 0/0 — الدرجات: -");
     buildPanels();
   });
 }
@@ -3374,8 +3539,11 @@ function openItemsEditor(brand, block){
         chooseVariantImage(block, item, ()=>renderList());
       });
       row.querySelector(".variant-barcode-input").addEventListener("change", ()=>{
-        block.itemBarcodes[item] = row.querySelector(".variant-barcode-input").value.trim();
+        const oldBc = (block.itemBarcodes && block.itemBarcodes[item]) || "";
+        const newBc = row.querySelector(".variant-barcode-input").value.trim();
+        block.itemBarcodes[item] = newBc;
         saveData();
+        if(oldBc !== newBc) logChange("barcode", "تغيير باركود — " + brand + " / " + block.code + " / درجة " + item + " — من " + (oldBc||"فارغ") + " إلى " + (newBc||"فارغ"));
       });
       row.querySelector(".variant-del").addEventListener("click", ()=>{
         if(!confirm(`حذف الدرجة "${item}"؟`)) return;
@@ -3384,6 +3552,7 @@ function openItemsEditor(brand, block){
         if(block.itemBarcodes) delete block.itemBarcodes[item];
         if(!block.items.length) block.items = ["-"];
         saveData();
+        logChange("grade_del", "حذف درجة — " + brand + " / " + block.code + " / درجة " + item);
         renderList();
       });
       list.appendChild(row);
@@ -3398,6 +3567,7 @@ function openItemsEditor(brand, block){
     if(block.items.length===1 && block.items[0]==="-") block.items = [];
     block.items.push(val);
     saveData();
+    logChange("grade_add", "إضافة درجة — " + brand + " / " + block.code + " / درجة " + val);
     newItemInput.value = "";
     renderList();
   });
