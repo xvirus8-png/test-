@@ -1,4 +1,4 @@
-<!-- index v2.52 -->
+<!-- index v2.53 -->
 <!DOCTYPE html>
 <html lang="ar" dir="rtl">
 <head>
@@ -248,18 +248,25 @@
     background:var(--primary);color:#fff;border:none;border-radius:10px;
     padding:11px 14px;min-height:44px;font-weight:800;font-size:14px;cursor:pointer;
   }
-  .change-toast-wrap{
-    position:fixed;top:12px;left:12px;right:12px;z-index:300;
-    display:flex;flex-direction:column;gap:8px;pointer-events:none;
+  .change-modal{
+    position:fixed;inset:0;background:rgba(15,17,23,.65);z-index:260;
+    display:flex;align-items:center;justify-content:center;padding:20px;
   }
-  .change-toast{
-    pointer-events:auto;background:#1f2937;color:#fff;border-radius:12px;
-    padding:10px 14px;box-shadow:0 8px 24px rgba(0,0,0,.3);
-    font-size:13px;line-height:1.55;direction:rtl;animation:toastIn .18s ease-out;
-    border-inline-start:4px solid #22c55e;
+  .change-panel{
+    background:var(--card);color:var(--text);width:100%;max-width:400px;
+    border:1px solid var(--border);border-radius:18px;
+    box-shadow:0 12px 36px rgba(0,0,0,.4);padding:18px;
+    display:flex;flex-direction:column;gap:12px;
   }
-  .change-toast b{color:#86efac;}
-  @keyframes toastIn{from{opacity:0;transform:translateY(-8px);}to{opacity:1;transform:translateY(0);}}
+  .change-panel-head{font-size:16px;font-weight:800;display:flex;align-items:center;gap:8px;}
+  .change-panel-text{
+    font-size:14px;line-height:1.85;white-space:pre-wrap;word-break:break-word;
+    background:var(--soft);border-radius:12px;padding:12px;
+  }
+  .change-ok{
+    background:var(--primary);color:#fff;border:none;border-radius:12px;
+    min-height:46px;font-weight:800;font-size:15px;cursor:pointer;
+  }
   .cloud-modal{
     position:fixed;inset:0;background:rgba(15,17,23,.6);z-index:210;
     display:flex;align-items:flex-end;justify-content:center;padding:0;
@@ -722,7 +729,7 @@
 <header>
   <button id="menuBtn" class="hbtn" onclick="openDrawer()" title="القائمة"><i class="bi bi-list"></i></button>
   <h1><i class="bi bi-clipboard2-check"></i> فيروز<span id="cloudDot" class="cloud-dot" title="حالة السحابة"><i class="bi bi-cloud-fill"></i></span></h1>
-  <span class="version">v2.52</span>
+  <span class="version">v2.53</span>
   <div class="totals">
     <span>القطع: <b id="totalPieces">0</b></span>
     <span>المبلغ: <b id="totalAmount">0</b></span>
@@ -767,7 +774,7 @@
 </aside>
 
 <script>
-const APP_VERSION = "2.52";
+const APP_VERSION = "2.53";
 window.onerror = function(msg, src, line){
   try{ alert("⚠️ خطأ بالتطبيق:\n" + msg + "\nالسطر: " + line); }catch(e){}
 };
@@ -1263,6 +1270,9 @@ function loadChangeSeen(){
 }
 let changeEvents = loadChangeEvents();
 let changeSeen = loadChangeSeen();
+let changeModalQueue = [];
+let changeModalOpen = false;
+let changePollTimer = null;
 function saveChangeEvents(){
   try{ localStorage.setItem(LS_CHANGE_LOG_KEY, JSON.stringify(changeEvents.slice(-CHANGE_EVENT_LIMIT))); }catch(e){}
 }
@@ -1283,7 +1293,7 @@ function logChange(type, detail){
   saveChangeEvents();
   changeSeen[ev.id] = 1; // الجهاز اللي عدّل شاف إشعاره مباشرة
   saveChangeSeen();
-  showChangeToast(ev);
+  showChangeModal(ev);
   pushChangeEvent(ev);
 }
 async function pushChangeEvent(ev){
@@ -1305,23 +1315,35 @@ async function pushPendingChangeEvents(remoteEvents){
   if(!remote || typeof remote!=="object") remote = {};
   for(const ev of changeEvents){ if(ev && ev.id && !remote[ev.id]) await pushChangeEvent(ev); }
 }
-function showChangeToast(ev){
-  let wrap = document.getElementById("changeToastWrap");
-  if(!wrap){
-    wrap = document.createElement("div");
-    wrap.id = "changeToastWrap";
-    wrap.className = "change-toast-wrap";
-    document.body.appendChild(wrap);
-  }
+function showChangeModal(ev){
+  if(!ev) return;
+  changeModalQueue.push(ev);
+  if(!changeModalOpen) nextChangeModal();
+}
+function nextChangeModal(){
+  if(!changeModalQueue.length){ changeModalOpen = false; return; }
+  changeModalOpen = true;
+  const ev = changeModalQueue.shift();
   const icons = {price:"💰", nafed:"🚫", product_add:"➕", product_del:"🗑️", grade_add:"➕", grade_del:"🗑️", barcode:"🏷️", rename:"✏️", order:"🔀", filter:"⚙️", image:"🖼️"};
   const titles = {price:"تغيير سعر", nafed:"تغيير النافذ", product_add:"إضافة منتج", product_del:"حذف منتج", grade_add:"إضافة درجة", grade_del:"حذف درجة", barcode:"تغيير باركود", rename:"تغيير اسم", order:"تغيير ترتيب", filter:"تغيير فلاتر", image:"تغيير صورة"};
-  const el = document.createElement("div");
-  el.className = "change-toast";
-  el.innerHTML = "<b>" + (icons[ev.type]||"🔔") + " " + (titles[ev.type]||"تحديث") + "</b><br>" + escHtml(ev.text||"");
-  el.addEventListener("click", ()=>el.remove());
-  wrap.appendChild(el);
-  while(wrap.children.length > 4) wrap.removeChild(wrap.firstChild);
-  setTimeout(()=>el.remove(), 6500);
+  const overlay = document.createElement("div");
+  overlay.className = "change-modal";
+  overlay.innerHTML = `
+    <div class="change-panel">
+      <div class="change-panel-head">${icons[ev.type]||"🔔"} ${titles[ev.type]||"تحديث"}</div>
+      <div class="change-panel-text">${escHtml(ev.text||"")}</div>
+      <button type="button" class="change-ok">موافق</button>
+    </div>`;
+  document.body.appendChild(overlay);
+  const onKey = (e)=>{ if(e.key === "Escape" || e.key === "Enter") close(); };
+  function close(){
+    overlay.remove();
+    document.removeEventListener("keydown", onKey);
+    nextChangeModal();
+  }
+  overlay.querySelector(".change-ok").addEventListener("click", close);
+  document.addEventListener("keydown", onKey);
+  setTimeout(()=>{ try{ overlay.querySelector(".change-ok").focus(); }catch(e){} }, 40);
 }
 function consumeChangeEvents(raw){
   let obj = raw;
@@ -1332,7 +1354,7 @@ function consumeChangeEvents(raw){
   }
   if(!obj || typeof obj!=="object") return;
   const arr = Object.keys(obj).map(k=>obj[k]).filter(e=>e && e.id).sort((a,b)=>(a.ts||0)-(b.ts||0));
-  arr.filter(e=>!changeSeen[e.id]).forEach(showChangeToast);
+  arr.filter(e=>!changeSeen[e.id]).forEach(showChangeModal);
   arr.forEach(e=>{ changeSeen[e.id] = 1; });
   const keys = Object.keys(changeSeen);
   if(keys.length > 200) keys.slice(0, keys.length-200).forEach(k=>{ delete changeSeen[k]; });
@@ -1342,6 +1364,15 @@ function consumeChangeEvents(raw){
       httpJson("DELETE","events/"+encodeURIComponent(e.id)).catch(()=>{});
     });
   }
+}
+//فحص دوري والتطبيق مفتوح — يسحب التغييرات ويعرض نافذتها بدون ما تخرج وتدخل
+function startChangePoll(ms){
+  if(changePollTimer) return;
+  changePollTimer = setInterval(()=>{
+    if(!cloudCfg || document.hidden || cloudSupress || cloudPushing || cloudTimer || changeModalOpen) return;
+    if(editMode || document.querySelector(".cloud-modal") || document.querySelector(".nafed-modal") || document.querySelector(".pin-modal") || document.getElementById("previewModal")) return;
+    cloudPull({noPush:true});
+  }, ms || 30000);
 }
 function filterDiffText(oldJson, newJson){
   let o = {}, n = {};
@@ -1381,8 +1412,9 @@ function cloudUi(){
   }
 }
 
-async function cloudPull(){
+async function cloudPull(opts){
   if(!cloudCfg) return;
+  const noPush = !!(opts && opts.noPush); // فحص دوري: ما نعيد رفع بيانات ما تغيّرت
   const nafedAtBeforePull = nafedAt;
   cloudStatus = "connecting"; cloudUi();
   try{
@@ -1426,7 +1458,7 @@ async function cloudPull(){
       await pushPendingChangeEvents(evRaw);
     }catch(e){ console.warn("قراءة سجل التغييرات فشلت:", e); }
     hideSplash();
-    scheduleCloudPush();
+    if(!noPush) scheduleCloudPush();
     if(editedDuringPull || nafedAt > nAt) pushNafed();
   }catch(e){
     cloudSupress = false;
@@ -1788,6 +1820,7 @@ function openNafedManager(){
 
 function initCloud(){
   cloudUi();
+  startChangePoll();
   if(localStorage.getItem(LS_RESTORE_PENDING_KEY)==="1"){
     //استعادة لسه ما انرفعت — نرفع المحلي أولاً حتى ما يطغي عليه السحب عند إعادة التحميل
     localStorage.removeItem(LS_RESTORE_PENDING_KEY);
